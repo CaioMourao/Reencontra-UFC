@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Menubar } from 'primereact/menubar';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Button } from 'primereact/button';
 import { Card } from 'primereact/card';
 import { Dialog } from 'primereact/dialog';
@@ -11,8 +11,8 @@ import { Message } from 'primereact/message';
 import { Toast } from 'primereact/toast';
 import { ConfirmDialog } from 'primereact/confirmdialog';
 import { confirmDialog } from 'primereact/confirmdialog';
-import { useAuth } from '../auth/AuthContext.jsx';
 import { api, apiBlob } from '../api.js';
+import MenuPrincipal from '../components/MenuPrincipal.jsx';
 
 const POR_PAGINA = 12;
 const LIMITE_IMAGEM_BYTES = 5 * 1024 * 1024;
@@ -85,8 +85,9 @@ function mensagemErro(erro) {
 }
 
 export default function Publicacoes() {
-  const { usuario, sair } = useAuth();
-  const [minhas, setMinhas] = useState(false);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [minhas, setMinhas] = useState(() => new URLSearchParams(location.search).get('minhas') === 'true');
   const [filtros, setFiltros] = useState({ q: '', categoria: '', de: '', ate: '', status: '' });
   const [filtrosAtivos, setFiltrosAtivos] = useState({ q: '', categoria: '', de: '', ate: '', status: '' });
   const [pagina, setPagina] = useState(1);
@@ -231,10 +232,25 @@ export default function Publicacoes() {
         metodo: 'POST',
         corpo: {},
       });
+      setResultado((atual) => ({
+        ...atual,
+        itens: atual.itens.map((item) => item.id === publicacao.id
+          ? { ...item, solicitacaoId: dados.solicitacao.id }
+          : item),
+      }));
+      if (dados.jaExistia) {
+        navigate(`/mensagens?solicitacaoId=${dados.solicitacao.id}`);
+        return;
+      }
       setRespostaContato({ ...dados, referencia: publicacao.referencia });
     } catch (falha) {
       setErro(mensagemErro(falha));
     }
+  }
+
+  function abrirConversa(publicacao) {
+    if (publicacao.solicitacaoId) navigate(`/mensagens?solicitacaoId=${publicacao.solicitacaoId}`);
+    else solicitarContato(publicacao);
   }
 
   function arquivar(publicacao) {
@@ -250,6 +266,26 @@ export default function Publicacoes() {
         try {
           await api(`/api/publicacoes/${publicacao.id}/arquivar`, { metodo: 'POST', corpo: {} });
           toastRef.current?.show({ severity: 'success', summary: 'Sucesso', detail: `Anúncio ${publicacao.referencia} arquivado.`, life: 3500 });
+          await carregar();
+        } catch (falha) {
+          setErro(mensagemErro(falha));
+        }
+      },
+    });
+  }
+
+  function desarquivar(publicacao) {
+    confirmDialog({
+      header: 'Desarquivar anúncio',
+      message: `O anúncio ${publicacao.referencia} voltará a aparecer nas buscas abertas.`,
+      icon: 'pi pi-info-circle',
+      acceptLabel: 'Desarquivar',
+      rejectLabel: 'Cancelar',
+      accept: async () => {
+        setErro('');
+        try {
+          await api(`/api/publicacoes/${publicacao.id}/desarquivar`, { metodo: 'POST', corpo: {} });
+          toastRef.current?.show({ severity: 'success', summary: 'Sucesso', detail: `Anúncio ${publicacao.referencia} desarquivado.`, life: 3500 });
           await carregar();
         } catch (falha) {
           setErro(mensagemErro(falha));
@@ -276,7 +312,7 @@ export default function Publicacoes() {
     try {
       await api(`/api/publicacoes/${publicacaoDevolucao.id}/devolucao`, {
         metodo: 'POST',
-        corpo: { codigoRetirada },
+        corpo: { codigoRetirada: codigoDevolucao },
       });
       setPublicacaoDevolucao(null);
       setCodigoDevolucao('');
@@ -289,30 +325,15 @@ export default function Publicacoes() {
     }
   }
 
-  const menu = [
-    { label: 'Objetos encontrados', icon: 'pi pi-box', command: () => { setMinhas(false); setPagina(1); } },
-    { label: 'Minhas publicações', icon: 'pi pi-user', command: () => { setMinhas(true); setPagina(1); } },
-    { label: 'Minhas buscas', icon: 'pi pi-search', disabled: true },
-    { label: 'Avisos', icon: 'pi pi-bell', disabled: true },
-  ];
-
-  const cabecalho = (
-    <div className="topo-publicacoes">
-      <strong className="logo-topo">Reencontra</strong>
-    </div>
-  );
-  const rodape = (
-    <div className="usuario-topo">
-      <span>{usuario?.nome}</span>
-      <Button label="Sair" icon="pi pi-sign-out" text onClick={sair} />
-    </div>
-  );
-
   return (
     <>
       <Toast ref={toastRef} position="top-right" />
       <ConfirmDialog />
-      <Menubar model={menu} start={cabecalho} end={rodape} />
+      <MenuPrincipal
+        secao="publicacoes"
+        onObjetosEncontrados={() => { setMinhas(false); setPagina(1); }}
+        onMinhasPublicacoes={() => { setMinhas(true); setPagina(1); }}
+      />
       <main className="conteudo pagina-publicacoes">
         <header className="cabecalho-pagina">
           <div>
@@ -388,7 +409,7 @@ export default function Publicacoes() {
         ) : (
           <section className="grade-publicacoes" aria-label="Lista de objetos encontrados">
             {resultado.itens.map((publicacao) => (
-              <Card key={publicacao.id} className="cartao-publicacao">
+              <Card key={publicacao.id} className={`cartao-publicacao${publicacao.status === 'ARQUIVADA' ? ' cartao-publicacao-arquivada' : ''}`}>
                 {publicacao.temImagem
                   ? <ImagemRemota id={publicacao.id} alt={`Foto do objeto: ${publicacao.descricao}`} className="imagem-publicacao imagem-publicacao-lista" />
                   : <div className="imagem-publicacao-placeholder imagem-publicacao-lista-placeholder" role="img" aria-label="Foto não cadastrada">Foto não cadastrada</div>}
@@ -413,11 +434,18 @@ export default function Publicacoes() {
                         <Button label="Confirmar devolução" icon="pi pi-check-circle" outlined onClick={() => { setPublicacaoDevolucao(publicacao); setCodigoDevolucao(''); setErroFormulario(''); }} />
                         <Button label="Arquivar" icon="pi pi-folder" severity="secondary" text onClick={() => arquivar(publicacao)} />
                       </>
+                    ) : publicacao.status === 'ARQUIVADA' ? (
+                      <Button label="Desarquivar" icon="pi pi-folder-open" text onClick={() => desarquivar(publicacao)} />
                     ) : (
                       <span className="texto-suave">Este anúncio foi encerrado.</span>
                     )
                   ) : publicacao.status === 'ABERTA' ? (
-                    <Button label="Tenho interesse" icon="pi pi-send" outlined onClick={() => solicitarContato(publicacao)} />
+                    <Button
+                      label={publicacao.solicitacaoId ? 'Abrir conversa' : 'Tenho interesse'}
+                      icon={publicacao.solicitacaoId ? 'pi pi-comments' : 'pi pi-send'}
+                      outlined
+                      onClick={() => abrirConversa(publicacao)}
+                    />
                   ) : null}
                 </div>
               </Card>
@@ -505,10 +533,17 @@ export default function Publicacoes() {
       >
         {respostaContato && (
           <div className="codigo-retirada-conteudo">
-            <p>Solicitação registrada para o anúncio <strong>{respostaContato.referencia}</strong>. O aviso está sendo encaminhado ao sistema. Apresente este código ao autor na retirada do objeto.</p>
+            <p>Solicitação registrada para o anúncio <strong>{respostaContato.referencia}</strong>. Você já pode conversar com o autor para combinar a retirada. Apresente este código quando receber o objeto.</p>
             <output className="codigo-retirada">{respostaContato.codigoRetirada}</output>
-            <p className="texto-suave">O código expira em 24 horas e não será exibido novamente. Guarde-o em local seguro.</p>
-            <Button label="Entendi" icon="pi pi-check" onClick={() => setRespostaContato(null)} />
+            <p className="texto-suave">O código vale por 24 horas. Se perdê-lo ou se expirar, gere outro pela conversa; o código anterior será invalidado.</p>
+            <div className="acoes-dialogo acoes-codigo-retirada">
+              <Button label="Entendi" severity="secondary" outlined onClick={() => setRespostaContato(null)} />
+              <Button label="Abrir conversa" icon="pi pi-comments" onClick={() => {
+                const solicitacaoId = respostaContato.solicitacao?.id;
+                setRespostaContato(null);
+                if (solicitacaoId) navigate(`/mensagens?solicitacaoId=${solicitacaoId}`);
+              }} />
+            </div>
           </div>
         )}
       </Dialog>
@@ -524,7 +559,15 @@ export default function Publicacoes() {
         {solicitacoes && (solicitacoes.itens.length ? (
           <div className="lista-solicitacoes">
             <p>Há {solicitacoes.itens.length} {solicitacoes.itens.length === 1 ? 'solicitação ativa' : 'solicitações ativas'}. O código de retirada é apresentado pela pessoa no momento da entrega.</p>
-            {solicitacoes.itens.map((item) => <p key={item.id} className="linha-solicitacao"><i className="pi pi-clock" /> Solicitação de {new Date(item.criadoEm).toLocaleString('pt-BR')} · expira em {new Date(item.codigoExpiraEm).toLocaleString('pt-BR')}</p>)}
+            {solicitacoes.itens.map((item) => (
+              <div key={item.id} className="linha-solicitacao">
+                <p><i className="pi pi-clock" /> Solicitação recebida em {new Date(item.criadoEm).toLocaleString('pt-BR')} · código expira em {new Date(item.codigoExpiraEm).toLocaleString('pt-BR')}</p>
+                <Button label="Abrir conversa" icon="pi pi-comments" text onClick={() => {
+                  setSolicitacoes(null);
+                  navigate(`/mensagens?solicitacaoId=${item.id}`);
+                }} />
+              </div>
+            ))}
           </div>
         ) : (
           <p className="texto-suave">Ainda não há solicitações ativas para este anúncio.</p>

@@ -1,11 +1,19 @@
 import { lazy, Suspense } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { ProgressSpinner } from 'primereact/progressspinner';
 import { RotaProtegida, SomenteVisitante } from './auth/RotaProtegida.jsx';
 import Login from './pages/Login.jsx';
 import RedefinirSenha from './pages/RedefinirSenha.jsx';
+import Avisos from './pages/Avisos.jsx';
+import AvisosProvider from './avisos/AvisosProvider.jsx';
 
 const Publicacoes = lazy(() => import('./pages/Publicacoes.jsx'));
+const Buscas = lazy(() => import('./pages/Buscas.jsx'));
+const Mensagens = lazy(() => import('./pages/Mensagens.jsx'));
+
+function AreaAutenticada() {
+  return <AvisosProvider><Outlet /></AvisosProvider>;
+}
 
 export default function App() {
   return (
@@ -18,9 +26,13 @@ export default function App() {
 
         {/* Tudo aqui dentro exige login */}
         <Route element={<RotaProtegida />}>
-          <Route path="/" element={<Navigate to="/publicacoes" replace />} />
-          <Route path="/publicacoes" element={<Publicacoes />} />
-          {/* Próximas telas previstas na arquitetura: /buscas e /avisos */}
+          <Route element={<AreaAutenticada />}>
+            <Route path="/" element={<Navigate to="/publicacoes" replace />} />
+            <Route path="/publicacoes" element={<Publicacoes />} />
+            <Route path="/buscas" element={<Buscas />} />
+            <Route path="/mensagens" element={<Mensagens />} />
+            <Route path="/avisos" element={<Avisos />} />
+          </Route>
         </Route>
 
         <Route path="*" element={<Navigate to="/" replace />} />

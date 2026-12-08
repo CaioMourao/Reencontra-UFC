@@ -9,10 +9,12 @@ Plataforma de achados e perdidos do campus da UFC Crateús, em microsserviços.
 | Contrato gRPC da Autenticação | `proto/auth.proto` | pronto |
 | Serviço de Autenticação (login, JWT, gRPC `ValidarToken`) | `services/autenticacao` | login e cadastro prontos |
 | Middleware para os outros serviços validarem o JWT | `shared/auth-grpc-middleware.js` | pronto |
-| Serviço de Publicações (REST, gRPC `ObterPublicacao`, PostgreSQL e eventos) | `services/publicacoes` | pronto nesta branch |
-| Contrato gRPC de Publicações | `proto/publicacoes.proto` | pronto nesta branch |
-| Aplicativo web (React + PrimeReact): login e tela de publicações | `web` | pronto nesta branch |
-| Buscas, Correspondências, Avisos e seus consumidores RabbitMQ | – | a fazer |
+| Serviço de Publicações (REST, gRPC ObterPublicacao, PostgreSQL e eventos) | services/publicacoes | pronto nesta branch |
+| Serviço de Buscas (REST, gRPC ListarBuscasCompativeis e PostgreSQL) | services/buscas | pronto nesta branch |
+| Serviço de Correspondências (RabbitMQ, gRPC e PostgreSQL) | services/correspondencias | pronto nesta branch |
+| Contratos gRPC de Publicações e Buscas | proto | prontos nesta branch |
+| Aplicativo web (React + PrimeReact): login, publicações, buscas e avisos | web | pronto nesta branch |
+| Serviço de Avisos (RabbitMQ, REST, WebSocket e PostgreSQL) | services/avisos | implementado nesta branch |
 
 ## Como rodar
 
@@ -21,7 +23,9 @@ Plataforma de achados e perdidos do campus da UFC Crateús, em microsserviços.
 ```bash
 cp .env.example .env
 # gere valores próprios para JWT_SECRET, AUTH_DB_PASSWORD, PUBLICACOES_DB_PASSWORD,
-# RABBITMQ_PASSWORD e PUBLICACOES_CODE_SECRET (comandos no próprio .env.example)
+# BUSCAS_DB_PASSWORD, CORRESPONDENCIAS_DB_PASSWORD, AVISOS_DB_PASSWORD,
+# RABBITMQ_PASSWORD e PUBLICACOES_CODE_SECRET
+# (comandos no próprio .env.example)
 docker compose up --build
 # em outro terminal, cria o usuário de teste:
 docker compose exec autenticacao node prisma/seed.js
@@ -56,6 +60,14 @@ npm install
 npm run db:generate
 npm run db:deploy
 npm run dev                   # REST em :3002, gRPC em :50052
+
+# 4. Serviço de Avisos (outro terminal; requer PostgreSQL e RabbitMQ)
+cd services/avisos
+cp .env.example .env          # ajuste o banco, o gRPC da Autenticação e o RabbitMQ
+npm install
+npm run db:generate
+npm run db:deploy
+npm run dev                   # REST e WebSocket em :3005
 ```
 
 ## API de Autenticação
@@ -87,6 +99,7 @@ O navegador chama `/api/publicacoes/...`; Vite e Nginx encaminham para o serviç
 | `POST /publicacoes/:id/contatos` | Solicita contato pela plataforma; devolve um código de retirada de uso único, válido por 24 horas |
 | `GET /publicacoes/:id/contatos` | O autor consulta solicitações ativas sem dados de contato do solicitante |
 | `POST /publicacoes/:id/arquivar` | O autor encerra o anúncio sem registrar devolução |
+| `POST /publicacoes/:id/desarquivar` | O autor reabre um anúncio arquivado |
 | `POST /publicacoes/:id/devolucao` | O autor confirma o código e registra a devolução; o anúncio é encerrado |
 | gRPC `ObterPublicacao(id)` | Uso interno de Correspondências; devolve os dados necessários à comparação |
 
@@ -95,6 +108,43 @@ Telefone e e-mail não são armazenados nem devolvidos pelas rotas de Publicaç�
 A descrição exige pelo menos 10 caracteres, categoria pelo menos 2 e local aproximado pelo menos 3; a data não pode estar no futuro. Toda publicação precisa ter uma foto JPG, PNG ou WebP de até 5 MB. Ao editar, a foto atual é mantida se não for substituída. A imagem é validada no servidor e guardada no volume persistente `publicacoes-arquivos`; a entidade `Publicacao` guarda somente o nome aleatório do arquivo e o tipo MIME. Não há uma entidade de foto separada porque cada publicação aceita uma única imagem.
 
 O banco de Publicações possui três entidades: `Publicacao` (anúncio e estado), `SolicitacaoContato` (pedidos de contato e código de retirada em hash) e `OutboxEvento` (eventos a publicar no RabbitMQ). `usuarioId` é uma referência lógica à Autenticação, sem chave estrangeira entre bancos.
+
+## Serviço de Buscas
+
+O serviço mantém o banco independente buscas_db. Cada busca pertence ao usuário autenticado e guarda categoria, palavras-chave, local perdido opcional e um período aproximado opcional. O serviço valida o JWT com a Autenticação por gRPC.
+
+| Método e rota | O que faz |
+|---|---|
+| GET /buscas | Lista as buscas do usuário; aceita q, categoria, status, pagina e porPagina |
+| POST /buscas | Registra categoria, palavras-chave, local perdido opcional e, opcionalmente, as datas inicial e final do período |
+| GET /buscas/:id | Consulta uma busca própria |
+| PATCH /buscas/:id | Atualiza uma busca ativa |
+| POST /buscas/:id/arquivar | Arquiva a busca para removê-la de futuras correspondências |
+| POST /buscas/:id/desarquivar | Reativa uma busca arquivada |
+| gRPC ListarBuscasCompativeis | Uso interno de Correspondências; recebe categoria, descrição e data da publicação |
+
+O RPC devolve buscas ativas da mesma categoria, compatíveis com o período informado e com ao menos uma palavra-chave em comum com a descrição do objeto. Cada resultado inclui o id do dono, o local perdido quando informado e os termos coincidentes para o serviço de Correspondências.
+
+## Serviço de Correspondências
+
+O consumidor lê eventos de publicações criadas, atualizadas, reabertas, arquivadas e devolvidas da fila durável `correspondencias.q`. Para publicações abertas, consulta `ObterPublicacao` em Publicações e `ListarBuscasCompativeis` em Buscas. Persiste cada par publicação/busca uma única vez, ignora buscas do próprio autor e recalcula os pares quando uma publicação é atualizada. Eventos duplicados são deduplicados por `eventId`; falhas temporárias são tentadas novamente.
+
+Uma correspondência nova ou reativada é publicada como `correspondencia.sugerida` pela outbox para `avisos.q`. O contrato está em [`docs/contratos-correspondencias.md`](docs/contratos-correspondencias.md). A fila `correspondencias.erros.q` guarda mensagens inválidas para inspeção.
+
+O banco `correspondencias_db` guarda o estado das correspondências, o controle idempotente de eventos e a outbox. Ele não guarda e-mails ou telefones.
+
+## Serviço de Avisos
+
+O serviço consome `correspondencia.sugerida` da fila durável `avisos.q`, valida o contrato e grava cada evento uma única vez no banco próprio `avisos_db`. Mensagens inválidas são copiadas para `avisos.erros.q`; falhas temporárias de banco são tentadas novamente. O aviso fica associado ao usuário dono da busca e não inclui e-mail nem telefone.
+
+| Rota | Ação |
+|---|---|
+| `GET /avisos` | Lista os avisos do usuário autenticado, com paginação e filtro por lidos/não lidos. |
+| `GET /avisos/resumo` | Retorna a quantidade de avisos não lidos do próprio usuário. |
+| `PATCH /avisos/:id/lida` | Marca um aviso próprio como lido. |
+| `PATCH /avisos/lidas` | Marca todos os avisos próprios como lidos. |
+
+O navegador recebe avisos novos por WebSocket em `/ws/avisos`. A primeira mensagem da conexão autentica o access token em memória por gRPC com Autenticação; o token não é colocado na URL e a conexão fecha quando ele expira. O proxy do web encaminha REST e WebSocket para este serviço.
 
 O serviço cria os eventos na mesma transação dos dados usando uma outbox. O publicador entrega mensagens persistentes ao exchange topic `achados.eventos`. Os contratos e bindings estão em [`docs/contratos-publicacoes.md`](docs/contratos-publicacoes.md). Consumidores devem deduplicar pelo `eventId`, pois uma confirmação do RabbitMQ pode ser reenviada se o serviço cair antes de marcar a outbox como publicada.
 
@@ -169,4 +219,4 @@ A recuperação usa o Resend. Configure RESEND_API_KEY e EMAIL_FROM no .env; o r
 
 ## Tecnologias
 
-Node.js 22, Express 5, Prisma 7 com PostgreSQL 16 (um banco por serviço), gRPC (@grpc/grpc-js), RabbitMQ 3 (amqplib), jsonwebtoken, bcrypt, zod, helmet, express-rate-limit e, no front, React 19, Vite, React Router e PrimeReact 10.
+Node.js 22, Express 5, Prisma 7 com PostgreSQL 16 (um banco por serviço), gRPC (@grpc/grpc-js), RabbitMQ 3 (amqplib), WebSocket (ws), jsonwebtoken, bcrypt, zod, helmet, express-rate-limit e, no front, React 19, Vite, React Router e PrimeReact 10.
